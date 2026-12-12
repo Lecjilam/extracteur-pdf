@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Extracteur PDF</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <link rel="stylesheet" href="taskpane.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Barre fichier -->
+    <div class="bar">
+      <label class="btn primary" title="Ouvrir un PDF ou une image (PNG, JPG…)">
+        Ouvrir…
+        <input id="fileInput" type="file" accept=".pdf,image/*" multiple hidden>
+      </label>
+      <select id="docSelect" title="Documents ouverts"><option value="">Aucun document</option></select>
+    </div>
+
+    <!-- Navigation -->
+    <div class="bar small">
+      <button id="prevPage" class="btn icon" title="Page précédente">‹</button>
+      <span class="pageinfo"><input id="pageInput" type="number" min="1" value="1"> / <span id="pageCount">–</span></span>
+      <button id="nextPage" class="btn icon" title="Page suivante">›</button>
+      <span class="sep"></span>
+      <button id="zoomOut" class="btn icon" title="Dézoomer">−</button>
+      <span id="zoomLabel">100 %</span>
+      <button id="zoomIn" class="btn icon" title="Zoomer">+</button>
+      <button id="zoomFit" class="btn" title="Ajuster à la largeur">Ajuster</button>
+    </div>
+
+    <!-- Mode -->
+    <div class="bar small">
+      <div class="seg" role="radiogroup" aria-label="Mode d'extraction">
+        <button class="seg-btn active" data-mode="valeur" title="Le contenu de la zone va dans une seule cellule">Valeur</button>
+        <button class="seg-btn" data-mode="tableau" title="La zone est découpée en lignes et colonnes">Tableau</button>
+      </div>
+      <span class="sep"></span>
+      <button id="toggleOptions" class="btn" aria-expanded="false">Options ▾</button>
+    </div>
+
+    <div id="options" class="options" hidden>
+      <label>Moteur
+        <select id="engine">
+          <option value="auto">Auto (texte du PDF, sinon OCR)</option>
+          <option value="texte">Texte du PDF uniquement</option>
+          <option value="ocr">OCR uniquement</option>
+        </select>
+      </label>
+      <label>Langue OCR
+        <select id="ocrLang">
+          <option value="fra">Français</option>
+          <option value="fra+eng">Français + anglais</option>
+          <option value="eng">Anglais</option>
+        </select>
+      </label>
+      <label class="chk"><input type="checkbox" id="optAuto" checked> Extraire dès que je relâche la souris</label>
+      <label class="chk"><input type="checkbox" id="optNumbers" checked> Convertir les nombres (1 234,56 → 1234,56)</label>
+      <label class="chk"><input type="checkbox" id="optHighlight" checked> Surligner les cellules remplies</label>
+      <label class="chk"><input type="checkbox" id="optMoveDown" checked> Descendre d'une ligne après une valeur</label>
+      <label class="chk"><input type="checkbox" id="optLog" checked> Tenir le journal « Sources_PDF »</label>
+    </div>
+
+    <!-- Visionneuse -->
+    <div id="viewer" class="viewer">
+      <div id="empty" class="empty">
+        <p><strong>Ouvrez un PDF ou une image</strong><br>(ou glissez-le ici)</p>
+        <p class="hint">Ensuite, encadrez une zone à la souris : la valeur ou le tableau est écrit à partir de la cellule active.</p>
+      </div>
+      <div id="pageWrap" class="pagewrap" hidden>
+        <canvas id="pageCanvas"></canvas>
+        <div id="overlay" class="overlay">
+          <div id="selBox" class="selbox" hidden></div>
+          <div id="srcBox" class="srcbox" hidden></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="bar actions">
+      <button id="extractBtn" class="btn primary" disabled>Extraire la zone</button>
+      <button id="sourceBtn" class="btn" title="Retrouver dans le document l'origine de la cellule sélectionnée">Voir la source</button>
+    </div>
+    <div id="status" class="status" role="status">Prêt.</div>
+    <div id="preview" class="preview" hidden></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+  <script src="taskpane.js"></script>
+</body>
+</html>
