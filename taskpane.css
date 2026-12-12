@@ -44,11 +44,17 @@ html, body { margin: 0; height: 100%; font-family: "Segoe UI", system-ui, sans-s
 .pagewrap canvas { display: block; }
 .overlay { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .selbox { position: absolute; border: 2px solid var(--vert); background: rgba(33,115,70,.12); pointer-events: none; }
-.srcbox { position: absolute; border: 2px solid #e07b00; background: rgba(255,170,0,.22); pointer-events: none; animation: pulse 1.2s ease-in-out 3; }
+.srcbox { position: absolute; border: 2px solid #e07b00; background: rgba(255,170,0,.22); pointer-events: none; animation: pulse 1.2s ease-in-out 1; }
+.srcbox .h { position: absolute; width: 10px; height: 10px; background: #e07b00; border: 1px solid #fff; pointer-events: auto; touch-action: none; }
+.srcbox .h.nw { left: -6px; top: -6px; cursor: nwse-resize; } .srcbox .h.se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.srcbox .h.ne { right: -6px; top: -6px; cursor: nesw-resize; } .srcbox .h.sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.srcbox .h.n { left: calc(50% - 5px); top: -6px; cursor: ns-resize; } .srcbox .h.s { left: calc(50% - 5px); bottom: -6px; cursor: ns-resize; }
+.srcbox .h.w { top: calc(50% - 5px); left: -6px; cursor: ew-resize; } .srcbox .h.e { top: calc(50% - 5px); right: -6px; cursor: ew-resize; }
+.srcbox .h.m { left: 0; top: 0; right: 0; bottom: 0; width: auto; height: auto; background: transparent; border: 0; cursor: move; }
 @keyframes pulse { 50% { background: rgba(255,170,0,.45); } }
 
 .actions { border-top: 1px solid var(--bord); border-bottom: 0; }
-.actions .btn { flex: 1; }
+.actions .btn { flex: 1 1 30%; padding: 4px 6px; }
 .status { padding: 4px 8px 6px; color: var(--gris); font-size: 12px; min-height: 22px; }
 .status.err { color: #b00020; }
 .status.ok { color: var(--vert); }

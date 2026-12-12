@@ -12,7 +12,7 @@
   // ---------------------------------------------------------------- constantes
   const $ = (id) => document.getElementById(id);
   const LOG_SHEET = "Sources_PDF";
-  const LOG_HEADERS = ["Horodatage", "Feuille", "Plage", "Fichier", "Page", "Zone (x;y;l;h)", "Méthode", "Aperçu", "ID document"];
+  const LOG_HEADERS = ["Horodatage", "Feuille", "Plage", "Fichier", "Page", "Zone (x;y;l;h)", "Méthode", "Aperçu", "ID document", "Lien"];
   const HIGHLIGHT = "#E2F0D9";
   const XML_NS = "urn:extracteur-pdf:document";
   const INDEX_KEY = "extracteurPdf.documents";
@@ -382,7 +382,8 @@
       ctx.drawImage(doc.img, 0, 0, canvas.width, canvas.height);
     }
     if (state.sel) drawBox("selBox", state.sel);
-    if (state.srcRect) drawBox("srcBox", state.srcRect);
+    const a = state.activeSnip;
+    if (a && a.id === state.current && a.page === state.page) drawBox("srcBox", a.rect);
   }
 
   // ---------------------------------------------------------------- sélection à la souris
@@ -394,7 +395,7 @@
     el.style.width = r.w * state.scale + "px";
     el.style.height = r.h * state.scale + "px";
   }
-  function hideBox(id) { $(id).hidden = true; if (id === "srcBox") state.srcRect = null; }
+  function hideBox(id) { $(id).hidden = true; }
 
   function setupSelection() {
     const ov = $("overlay");
@@ -404,11 +405,11 @@
       return { x: (e.clientX - b.left) / state.scale, y: (e.clientY - b.top) / state.scale };
     };
     ov.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || !state.current) return;
+      if (e.button !== 0 || !state.current || state.busy) return;
       ov.setPointerCapture(e.pointerId);
       start = pos(e);
       state.drawing = true;
-      hideBox("srcBox");
+      setActiveSnip(null);
       state.sel = { x: start.x, y: start.y, w: 0, h: 0 };
       drawBox("selBox", state.sel);
     });
@@ -430,6 +431,40 @@
     };
     ov.addEventListener("pointerup", end);
     ov.addEventListener("pointercancel", end);
+
+    // Poignées du cadre orange : ajuster la zone d'un snip existant
+    let drag = null;
+    document.querySelectorAll("#srcBox .h").forEach((h) => {
+      h.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || !state.activeSnip || state.busy) return;
+        e.stopPropagation(); e.preventDefault();
+        h.setPointerCapture(e.pointerId);
+        drag = { dir: h.dataset.h, p0: pos(e), r0: { ...state.activeSnip.rect }, r: { ...state.activeSnip.rect } };
+        state.resizing = true;
+      });
+      h.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const p = pos(e), dx = p.x - drag.p0.x, dy = p.y - drag.p0.y, r0 = drag.r0;
+        let x0 = r0.x, y0 = r0.y, x1 = r0.x + r0.w, y1 = r0.y + r0.h;
+        if (drag.dir.includes("w")) x0 += dx;
+        if (drag.dir.includes("e")) x1 += dx;
+        if (drag.dir.includes("n")) y0 += dy;
+        if (drag.dir.includes("s")) y1 += dy;
+        if (drag.dir === "m") { x0 += dx; x1 += dx; y0 += dy; y1 += dy; }
+        const min = 3 / state.scale;
+        drag.r = { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.max(min, Math.abs(x1 - x0)), h: Math.max(min, Math.abs(y1 - y0)) };
+        drawBox("srcBox", drag.r);
+      });
+      const stop = () => {
+        if (!drag) return;
+        const d = drag; drag = null; state.resizing = false;
+        const moved = Math.abs(d.r.x - d.r0.x) + Math.abs(d.r.y - d.r0.y) + Math.abs(d.r.w - d.r0.w) + Math.abs(d.r.h - d.r0.h);
+        if (moved * state.scale < 2) { drawBox("srcBox", d.r0); return; }
+        runSnip(d.r, state.activeSnip);
+      };
+      h.addEventListener("pointerup", stop);
+      h.addEventListener("pointercancel", stop);
+    });
   }
 
   function updateButtons() {
@@ -451,7 +486,7 @@
       const x = tx[4], yBase = tx[5];
       const width = it.width * vp.scale || fh * 0.5 * it.str.length;
       const str = it.str;
-      const re = /\S+(?: \S+)*/g;
+      const re = /\S+/g; // mot par mot : les mots proches sont regroupés ensuite (lineSegments)
       let m;
       while ((m = re.exec(str))) {
         const a = m.index / str.length, b = (m.index + m[0].length) / str.length;
@@ -599,18 +634,35 @@
   }
   const xmlAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-  /** Lit l'index des documents copiés dans le classeur. */
+  /** Lit l'index des documents copiés dans le classeur, et le reconstruit depuis les parties XML si besoin. */
   async function loadEmbeddedIndex() {
     if (!state.inExcel) return;
     try {
       await Excel.run(async (ctx) => {
         const s = ctx.workbook.settings.getItemOrNullObject(INDEX_KEY);
         s.load("value");
+        const parts = ctx.workbook.customXmlParts.getByNamespace(XML_NS);
+        parts.load("items/id");
         await ctx.sync();
         state.embedded = new Map();
         if (!s.isNullObject && s.value) {
           const idx = typeof s.value === "string" ? JSON.parse(s.value) : s.value;
           for (const [id, e] of Object.entries(idx)) state.embedded.set(id, e);
+        }
+        // Parties présentes dans le classeur mais absentes de l'index : on relit leur en-tête
+        const known = new Set([...state.embedded.values()].map((e) => e.partId));
+        const missing = parts.items.filter((p) => !known.has(p.id));
+        if (missing.length) {
+          const xmls = missing.map((p) => p.getXml());
+          await ctx.sync();
+          missing.forEach((p, i) => {
+            const head = xmls[i].value.slice(0, 1000);
+            const attr = (n) => { const m = head.match(new RegExp(n + '="([^"]*)"')); return m ? m[1].replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") : ""; };
+            const id = attr("id");
+            if (id) state.embedded.set(id, { name: attr("name") || "document", mime: attr("mime"), partId: p.id, size: Math.round(xmls[i].value.length * 0.74) });
+          });
+          await saveEmbeddedIndex(ctx);
+          await ctx.sync();
         }
       });
     } catch (e) { console.error(e); }
@@ -679,31 +731,125 @@
     $("removeDocs").disabled = !n;
   }
 
-  /** Demande à Excel de rouvrir le volet automatiquement avec ce classeur. */
-  function enableAutoOpen() {
-    try {
-      const s = Office.context.document.settings;
-      if (s.get("Office.AutoShowTaskpaneWithDocument") !== true) {
-        s.set("Office.AutoShowTaskpaneWithDocument", true);
-        s.saveAsync(() => {});
+  /** Demande à Excel de rouvrir le volet avec ce classeur.
+   *  Même magasin de réglages que l'index : on passe par la même API pour ne rien écraser. */
+  async function enableAutoOpen(ctx) {
+    const k = "Office.AutoShowTaskpaneWithDocument";
+    const s = ctx.workbook.settings.getItemOrNullObject(k);
+    s.load("value");
+    await ctx.sync();
+    if (s.isNullObject || s.value !== true) ctx.workbook.settings.add(k, true);
+  }
+
+  // ---------------------------------------------------------------- liens snip ↔ cellule (noms Excel)
+  // Chaque snip est un nom Excel caché « EPDF_… » qui pointe vers les cellules remplies.
+  // Excel met à jour ce nom quand on déplace (couper/coller, glisser) ou insère des lignes/colonnes.
+  const LINK_PREFIX = "EPDF_";
+  function newLinkName() {
+    return LINK_PREFIX + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 46656).toString(36).toUpperCase();
+  }
+  function parseSheetAddress(addr) {
+    const i = addr.lastIndexOf("!");
+    let sheet = addr.slice(0, i);
+    if (sheet.startsWith("'")) sheet = sheet.slice(1, -1).replace(/''/g, "'");
+    return { sheet, local: addr.slice(i + 1) };
+  }
+  function quoteSheet(name) { return /^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) ? name : "'" + name.replace(/'/g, "''") + "'"; }
+  function zoneToStr(r) { return [r.x, r.y, r.w, r.h].map((v) => v.toFixed(1)).join(";"); }
+  function strToZone(s) { const [x, y, w, h] = String(s).split(";").map(Number); return { x, y, w, h }; }
+
+  /** Charge tous les liens du classeur avec la position actuelle de leurs cellules. */
+  async function loadLinks(ctx) {
+    const names = ctx.workbook.names;
+    names.load("items/name,items/comment");
+    await ctx.sync();
+    const items = names.items.filter((n) => n.name.startsWith(LINK_PREFIX));
+    const ranges = items.map((n) => { const r = n.getRangeOrNullObject(); r.load("address,rowIndex,columnIndex,rowCount,columnCount"); return r; });
+    if (items.length) await ctx.sync();
+    const out = [];
+    items.forEach((n, i) => {
+      const r = ranges[i];
+      let meta = null;
+      try { meta = JSON.parse(n.comment); } catch (e) { /* commentaire illisible */ }
+      if (r.isNullObject || !meta) { out.push({ item: n, name: n.name, broken: true }); return; }
+      const { sheet } = parseSheetAddress(r.address);
+      out.push({ item: n, name: n.name, meta, sheet, address: r.address,
+        r0: r.rowIndex, c0: r.columnIndex, r1: r.rowIndex + r.rowCount - 1, c1: r.columnIndex + r.columnCount - 1 });
+    });
+    return out;
+  }
+
+  /** Cherche le snip de la cellule active : d'abord les liens, sinon (anciens snips) le journal. */
+  async function findSnipOfActiveCell() {
+    return Excel.run(async (ctx) => {
+      const cell = ctx.workbook.getSelectedRange().getCell(0, 0);
+      cell.load("rowIndex,columnIndex,values");
+      const ws = cell.worksheet; ws.load("name");
+      await ctx.sync();
+      if (ws.name === LOG_SHEET) return null;
+      const v = cell.values[0][0];
+      if (v === "" || v === null) return null; // cellule vidée : plus de snip
+      const links = await loadLinks(ctx);
+      const hit = links.filter((l) => !l.broken && l.sheet === ws.name && cell.rowIndex >= l.r0 && cell.rowIndex <= l.r1 && cell.columnIndex >= l.c0 && cell.columnIndex <= l.c1).pop();
+      if (hit) {
+        const m = hit.meta;
+        return { link: hit.name, id: m.d || "", name: m.f || "", page: +m.p || 1, rect: strToZone(m.z), address: hit.address };
       }
-    } catch (e) { /* non disponible */ }
+      // Anciens snips (avant les liens) : journal, lignes sans lien uniquement
+      const log = ctx.workbook.worksheets.getItemOrNullObject(LOG_SHEET);
+      await ctx.sync();
+      if (log.isNullObject) return null;
+      const used = log.getUsedRange(); used.load("values");
+      await ctx.sync();
+      const rows = used.values;
+      for (let i = rows.length - 1; i >= 1; i--) {
+        const [, sheet, addr, file, page, zone, , , docId, link] = rows[i];
+        if (link || sheet !== ws.name) continue;
+        const a = parseAddress(addr);
+        if (a && cell.rowIndex >= a.r0 && cell.rowIndex <= a.r1 && cell.columnIndex >= a.c0 && cell.columnIndex <= a.c1) {
+          return { link: "", legacyRow: i, id: docId ? String(docId) : "", name: String(file), page: +page, rect: strToZone(zone), address: quoteSheet(sheet) + "!" + addr };
+        }
+      }
+      return null;
+    });
   }
 
   // ---------------------------------------------------------------- écriture dans Excel
-  async function writeToExcel(conv, meta) {
+  /** Écrit un snip. anchor : adresse « Feuille!A1 » où écrire (ajustement) ; sinon la cellule active.
+   *  replace : nom du lien à remplacer (ajustement d'un snip existant). */
+  async function writeToExcel(conv, meta, anchor, replace) {
     const rows = conv.values.length, cols = conv.values[0].length;
     return Excel.run(async (ctx) => {
-      const sel = ctx.workbook.getSelectedRange();
-      const start = sel.getCell(0, 0);
-      const target = start.getResizedRange(rows - 1, cols - 1);
+      let start;
+      if (anchor) {
+        const { sheet, local } = parseSheetAddress(anchor);
+        start = ctx.workbook.worksheets.getItem(sheet).getRange(local).getCell(0, 0);
+      } else start = ctx.workbook.getSelectedRange().getCell(0, 0);
       const ws = start.worksheet;
       ws.load("name");
+      const target = start.getResizedRange(rows - 1, cols - 1);
+      target.load("address,rowIndex,columnIndex,rowCount,columnCount");
+      const links = await loadLinks(ctx);
+      await ctx.sync();
+      const t = { r0: target.rowIndex, c0: target.columnIndex, r1: target.rowIndex + target.rowCount - 1, c1: target.columnIndex + target.columnCount - 1 };
+      // Ancien contenu du snip ajusté effacé ; liens qui chevauchent la nouvelle zone retirés
+      for (const l of links) {
+        if (l.name === replace && !l.broken) {
+          const old = l.item.getRange();
+          old.clear("Contents"); old.format.fill.clear();
+          l.item.delete();
+        } else if (!l.broken && l.sheet === ws.name && !(l.r1 < t.r0 || l.r0 > t.r1 || l.c1 < t.c0 || l.c0 > t.c1)) {
+          l.item.delete();
+        }
+      }
       if (conv.textMode) target.numberFormat = conv.values.map((r) => r.map(() => "@"));
       target.values = conv.values;
       conv.pct.forEach(([i, j]) => { target.getCell(i, j).numberFormat = [["0.00%"]]; });
       if (opt.highlight) target.format.fill.color = HIGHLIGHT;
-      target.load("address");
+      const linkName = replace || newLinkName();
+      const comment = JSON.stringify({ d: meta.id, p: meta.page, z: zoneToStr(meta.rect), f: meta.name.slice(0, 80) });
+      const nm = ctx.workbook.names.add(linkName, target, comment);
+      try { nm.visible = false; } catch (e) { /* propriété non modifiable sur cette version */ }
       await ctx.sync();
 
       if (opt.log) {
@@ -711,66 +857,74 @@
         await ctx.sync();
         if (log.isNullObject) {
           log = ctx.workbook.worksheets.add(LOG_SHEET);
-          const h = log.getRange("A1:I1");
+          const h = log.getRange("A1:J1");
           h.values = [LOG_HEADERS];
           h.format.font.bold = true;
         } else {
-          // journal d'une version précédente : on ajoute la colonne « ID document » si besoin
-          const i1 = log.getRange("I1"); i1.load("values"); await ctx.sync();
-          if (i1.values[0][0] !== LOG_HEADERS[8]) { i1.values = [[LOG_HEADERS[8]]]; i1.format.font.bold = true; }
+          const hdr = log.getRange("I1:J1"); hdr.load("values"); await ctx.sync();
+          if (hdr.values[0][0] !== LOG_HEADERS[8] || hdr.values[0][1] !== LOG_HEADERS[9]) { hdr.values = [[LOG_HEADERS[8], LOG_HEADERS[9]]]; hdr.format.font.bold = true; }
         }
         const used = log.getUsedRange();
         used.load("rowCount");
         await ctx.sync();
-        const r = meta.rect;
-        const zone = [r.x, r.y, r.w, r.h].map((v) => v.toFixed(1)).join(";");
         const apercu = conv.values.flat().filter((v) => v !== "").slice(0, 6).join(" | ").slice(0, 200);
         const now = new Date();
         const excelDate = (now.getTime() - now.getTimezoneOffset() * 60000) / 86400000 + 25569;
-        log.getRangeByIndexes(used.rowCount, 2, 1, 1).numberFormat = [["@"]];
-        log.getRangeByIndexes(used.rowCount, 5, 1, 1).numberFormat = [["@"]];
-        log.getRangeByIndexes(used.rowCount, 8, 1, 1).numberFormat = [["@"]];
-        log.getRangeByIndexes(used.rowCount, 0, 1, 1).numberFormat = [["dd/mm/yyyy hh:mm:ss"]];
-        log.getRangeByIndexes(used.rowCount, 0, 1, 9).values =
-          [[excelDate, ws.name, target.address.split("!").pop(), meta.name, meta.page, zone, meta.method, apercu, meta.id]];
+        const row = used.rowCount;
+        [2, 5, 8, 9].forEach((c) => { log.getRangeByIndexes(row, c, 1, 1).numberFormat = [["@"]]; });
+        log.getRangeByIndexes(row, 0, 1, 1).numberFormat = [["dd/mm/yyyy hh:mm:ss"]];
+        log.getRangeByIndexes(row, 0, 1, 10).values =
+          [[excelDate, ws.name, target.address.split("!").pop(), meta.name, meta.page, zoneToStr(meta.rect), meta.method + (replace ? " (ajusté)" : ""), apercu, meta.id, linkName]];
+        await enableAutoOpen(ctx);
         await ctx.sync();
       }
-      if (opt.moveDown && state.mode === "valeur") start.getOffsetRange(1, 0).select();
+      if (!anchor && opt.moveDown && state.mode === "valeur") start.getOffsetRange(1, 0).select();
       await ctx.sync();
-      return target.address;
+      return { address: target.address, link: linkName };
     });
   }
 
-  async function extractAndWrite() {
-    if (!state.sel || state.busy) return;
+  /** Extrait la zone r du document affiché et l'écrit (nouveau snip, ou ajustement si snip fourni). */
+  async function runSnip(r, snip) {
+    if (state.busy) return;
     state.busy = true; updateButtons();
     const id = state.current;
-    const meta = { id, name: state.docs.get(id).name, page: state.page, rect: { ...state.sel } };
+    const meta = { id, name: state.docs.get(id).name, page: state.page, rect: { ...r } };
+    const prevSel = state.sel;
     try {
+      state.sel = r;
       const res = await extractSelection();
       meta.method = res.method;
       const conv = toExcelValues(res.data);
       showPreview(conv);
       if (state.inExcel) {
-        state.ignoreSelectionUntil = Date.now() + 1500;
-        const addr = await writeToExcel(conv, meta);
-        let msg = `${res.method} → ${addr.split("!").pop()} (${conv.values.length}×${conv.values[0].length})`;
+        if (!snip && opt.moveDown && state.mode === "valeur") state.ignoreSelectionUntil = Date.now() + 1200;
+        const out = await writeToExcel(conv, meta, snip ? snip.address : null, snip ? snip.link : null);
+        let msg = `${res.method} → ${out.address.split("!").pop()} (${conv.values.length}×${conv.values[0].length})` + (snip ? " · snip ajusté" : "");
         if (res.lowConf) msg += ` · ${res.lowConf} mot(s) peu sûr(s), à vérifier`;
         if (opt.log) {
-          try { msg += await embedDocIfNeeded(id); enableAutoOpen(); }
+          try { msg += await embedDocIfNeeded(id); }
           catch (e) { console.error(e); msg += " · copie du document dans le classeur impossible : " + (e.message || e); }
         }
-        setStatus(msg, "ok");
+        // Le snip devient « actif » : cadre orange ajustable avec les poignées
+        setActiveSnip({ link: out.link, id, name: meta.name, page: meta.page, rect: meta.rect, address: out.address });
+        state.sel = null; hideBox("selBox");
+        setStatus(msg + (snip ? "" : " · ajustez le cadre avec les poignées si besoin"), "ok");
       } else {
+        state.sel = prevSel;
         setStatus(`${res.method} · aperçu seulement (le volet n'est pas ouvert dans Excel)`, "ok");
       }
     } catch (e) {
       console.error(e);
+      state.sel = snip ? null : prevSel;
+      if (snip) drawBox("srcBox", snip.rect);
       setStatus(e.message || String(e), "err");
     } finally {
       state.busy = false; updateButtons();
     }
   }
+
+  function extractAndWrite() { if (state.sel) return runSnip({ ...state.sel }, null); }
 
   function showPreview(conv) {
     const p = $("preview");
@@ -787,7 +941,7 @@
     p.hidden = false;
   }
 
-  // ---------------------------------------------------------------- source d'une cellule
+  // ---------------------------------------------------------------- snip actif : affichage, suppression
   function colToIndex(col) { let n = 0; for (const ch of col.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; }
   function parseAddress(a) {
     const m = String(a).replace(/\$/g, "").match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/i);
@@ -797,54 +951,39 @@
     return { r0: Math.min(r0, r1), r1: Math.max(r0, r1), c0: Math.min(c0, c1), c1: Math.max(c0, c1) };
   }
 
-  /** Cherche dans le journal l'extraction la plus récente qui couvre la cellule active. */
-  async function findSourceOfActiveCell() {
-    return Excel.run(async (ctx) => {
-      const cell = ctx.workbook.getSelectedRange().getCell(0, 0);
-      cell.load("rowIndex,columnIndex");
-      const ws = cell.worksheet; ws.load("name");
-      const log = ctx.workbook.worksheets.getItemOrNullObject(LOG_SHEET);
-      await ctx.sync();
-      if (log.isNullObject || ws.name === LOG_SHEET) return null;
-      const used = log.getUsedRange(); used.load("values");
-      await ctx.sync();
-      const rows = used.values;
-      for (let i = rows.length - 1; i >= 1; i--) {
-        const [, sheet, addr, file, page, zone, , , docId] = rows[i];
-        if (sheet !== ws.name) continue;
-        const a = parseAddress(addr);
-        if (a && cell.rowIndex >= a.r0 && cell.rowIndex <= a.r1 && cell.columnIndex >= a.c0 && cell.columnIndex <= a.c1) {
-          const [x, y, w, h] = String(zone).split(";").map(Number);
-          return { id: docId ? String(docId) : "", name: String(file), page: +page, rect: { x, y, w, h } };
-        }
-      }
-      return null;
-    });
+  function setActiveSnip(s) {
+    state.activeSnip = s;
+    if (s) { state.srcRect = { ...s.rect }; drawBox("srcBox", s.rect); }
+    else hideBox("srcBox");
+    $("deleteSnip").disabled = !s;
   }
 
-  /** Affiche la source. quiet = déclenché par un simple clic (pas de message si rien). */
+  /** Affiche la source de la cellule active. quiet = déclenché par un simple clic. */
   async function showSource(quiet) {
-    if (!state.inExcel) { if (!quiet) setStatus("Disponible uniquement dans Excel.", "err"); return; }
+    if (!state.inExcel) { if (!quiet) setStatus("Disponible uniquement dans Excel.", "err"); return false; }
     try {
-      const found = await findSourceOfActiveCell();
-      if (!found) { if (!quiet) setStatus("Aucune source enregistrée pour cette cellule.", "err"); return false; }
+      const found = await findSnipOfActiveCell();
+      if (!found) {
+        if (state.activeSnip) setActiveSnip(null);
+        if (!quiet) setStatus("Aucun snip pour cette cellule.", "err");
+        return false;
+      }
       let id = found.id;
       if (!id || (!state.docs.has(id) && !state.embedded.has(id))) {
-        // ancienne extraction sans identifiant, ou document absent : on tente par le nom
         const byName = [...state.docs.entries(), ...state.embedded.entries()].find(([, d]) => d.name === found.name);
         id = byName ? byName[0] : "";
       }
       if (!id) {
+        setActiveSnip(null);
         setStatus(`Source : « ${found.name} », page ${found.page}. Ce document n'est pas dans le classeur : ouvrez-le pour voir la zone.`, quiet ? "" : "err");
         return false;
       }
       if (state.current !== id) await showDoc(id, found.page, true);
       else if (state.page !== found.page) await goToPage(found.page);
       hideBox("selBox"); state.sel = null; updateButtons();
-      state.srcRect = found.rect;
-      drawBox("srcBox", found.rect);
+      setActiveSnip({ ...found, id });
       $("srcBox").scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
-      setStatus(`Source : « ${found.name} », page ${found.page}.`, "ok");
+      setStatus(`Source : « ${found.name} », page ${found.page}. Poignées orange = ajuster le cadre.`, "ok");
       return true;
     } catch (e) {
       console.error(e);
@@ -853,9 +992,48 @@
     }
   }
 
+  /** Supprime le snip actif : contenu et couleur des cellules, lien, et trace dans le journal. */
+  async function deleteActiveSnip() {
+    const s = state.activeSnip;
+    if (!s || !state.inExcel) return;
+    await Excel.run(async (ctx) => {
+      if (s.link) {
+        const nm = ctx.workbook.names.getItemOrNullObject(s.link);
+        await ctx.sync();
+        if (!nm.isNullObject) {
+          const r = nm.getRangeOrNullObject();
+          await ctx.sync();
+          if (!r.isNullObject) { r.clear("Contents"); r.format.fill.clear(); }
+          nm.delete();
+        }
+      } else {
+        const { sheet, local } = parseSheetAddress(s.address);
+        const r = ctx.workbook.worksheets.getItem(sheet).getRange(local);
+        r.clear("Contents"); r.format.fill.clear();
+      }
+      const log = ctx.workbook.worksheets.getItemOrNullObject(LOG_SHEET);
+      await ctx.sync();
+      if (!log.isNullObject) {
+        const used = log.getUsedRange(); used.load("values,rowCount");
+        await ctx.sync();
+        used.values.forEach((row, i) => {
+          if (i === 0) return;
+          const hitLink = s.link && row[9] === s.link;
+          const hitLegacy = !s.link && i === s.legacyRow;
+          if (hitLink || hitLegacy) log.getRangeByIndexes(i, 6, 1, 1).values = [[String(row[6]).replace(/ \(supprimé\)$/, "") + " (supprimé)"]];
+          if (hitLink) log.getRangeByIndexes(i, 9, 1, 1).values = [[s.link + " (supprimé)"]];
+          if (hitLegacy) log.getRangeByIndexes(i, 9, 1, 1).values = [["(supprimé)"]];
+        });
+      }
+      await ctx.sync();
+    });
+    setActiveSnip(null);
+    setStatus("Snip supprimé (cellules vidées, lien retiré, journal annoté).", "ok");
+  }
+
   let selTimer = null;
   function onExcelSelectionChanged() {
-    if (!opt.followSource || state.busy || state.drawing) return;
+    if (!opt.followSource || state.busy || state.drawing || state.resizing) return;
     if (state.ignoreSelectionUntil && Date.now() < state.ignoreSelectionUntil) return;
     clearTimeout(selTimer);
     selTimer = setTimeout(() => showSource(true), 250);
@@ -890,6 +1068,9 @@
     OPT_IDS.forEach((id) => $(id).addEventListener("change", saveOptions));
     $("extractBtn").addEventListener("click", extractAndWrite);
     $("sourceBtn").addEventListener("click", () => showSource(false));
+    $("deleteSnip").addEventListener("click", async () => {
+      try { await deleteActiveSnip(); } catch (e) { console.error(e); setStatus(e.message || String(e), "err"); }
+    });
 
     // retrait des documents : deux clics pour confirmer (les boîtes de dialogue ne marchent pas dans Excel)
     let confirmTimer = null;
@@ -949,7 +1130,7 @@
   }
 
   // Exposé pour les tests
-  window.ExtracteurPdf = { parseNumber, buildTable, wordsToText, state, openFiles, extractSelection, extractAndWrite, toExcelValues, showSource, loadEmbeddedIndex, removeEmbeddedDocs, pdfReady, getOcrWorker };
+  window.ExtracteurPdf = { deleteActiveSnip, runSnip, findSnipOfActiveCell, parseNumber, buildTable, wordsToText, state, openFiles, extractSelection, extractAndWrite, toExcelValues, showSource, loadEmbeddedIndex, removeEmbeddedDocs, pdfReady, getOcrWorker };
 
   setupUi();
   pdfReady.catch((e) => setStatus(e.message || String(e), "err"));

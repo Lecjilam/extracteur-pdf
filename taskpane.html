@@ -77,7 +77,12 @@
         <canvas id="pageCanvas"></canvas>
         <div id="overlay" class="overlay">
           <div id="selBox" class="selbox" hidden></div>
-          <div id="srcBox" class="srcbox" hidden></div>
+          <div id="srcBox" class="srcbox" hidden>
+            <div class="h m" data-h="m" title="Déplacer le cadre"></div>
+            <div class="h nw" data-h="nw"></div><div class="h n" data-h="n"></div><div class="h ne" data-h="ne"></div>
+            <div class="h e" data-h="e"></div><div class="h se" data-h="se"></div><div class="h s" data-h="s"></div>
+            <div class="h sw" data-h="sw"></div><div class="h w" data-h="w"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -86,6 +91,7 @@
     <div class="bar actions">
       <button id="extractBtn" class="btn primary" disabled>Extraire la zone</button>
       <button id="sourceBtn" class="btn" title="Retrouver dans le document l'origine de la cellule sélectionnée">Voir la source</button>
+      <button id="deleteSnip" class="btn" disabled title="Vide les cellules du snip sélectionné et retire son lien">Supprimer le snip</button>
     </div>
     <div id="status" class="status" role="status">Prêt.</div>
     <div id="preview" class="preview" hidden></div>
