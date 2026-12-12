@@ -827,7 +827,7 @@
     if (!state.inExcel) { if (!quiet) setStatus("Disponible uniquement dans Excel.", "err"); return; }
     try {
       const found = await findSourceOfActiveCell();
-      if (!found) { if (!quiet) setStatus("Aucune source enregistrée pour cette cellule.", "err"); return; }
+      if (!found) { if (!quiet) setStatus("Aucune source enregistrée pour cette cellule.", "err"); return false; }
       let id = found.id;
       if (!id || (!state.docs.has(id) && !state.embedded.has(id))) {
         // ancienne extraction sans identifiant, ou document absent : on tente par le nom
@@ -836,7 +836,7 @@
       }
       if (!id) {
         setStatus(`Source : « ${found.name} », page ${found.page}. Ce document n'est pas dans le classeur : ouvrez-le pour voir la zone.`, quiet ? "" : "err");
-        return;
+        return false;
       }
       if (state.current !== id) await showDoc(id, found.page, true);
       else if (state.page !== found.page) await goToPage(found.page);
@@ -845,9 +845,11 @@
       drawBox("srcBox", found.rect);
       $("srcBox").scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
       setStatus(`Source : « ${found.name} », page ${found.page}.`, "ok");
+      return true;
     } catch (e) {
       console.error(e);
       if (!quiet) setStatus(e.message || String(e), "err");
+      return false;
     }
   }
 
@@ -923,16 +925,26 @@
 
   async function startInExcel() {
     state.inExcel = true;
+    // Deux abonnements au changement de sélection (API Excel + API Office commune) : le plus fiable des deux gagne,
+    // le délai anti-rebond évite le double déclenchement.
     try {
       await Excel.run(async (ctx) => {
         ctx.workbook.onSelectionChanged.add(onExcelSelectionChanged);
         await ctx.sync();
       });
-    } catch (e) { console.error("Suivi de sélection indisponible", e); }
+    } catch (e) { console.error("Suivi de sélection (Excel) indisponible", e); }
+    try {
+      Office.context.document.addHandlerAsync(Office.EventType.DocumentSelectionChanged, onExcelSelectionChanged);
+    } catch (e) { console.error("Suivi de sélection (Office) indisponible", e); }
     await loadEmbeddedIndex();
     if (state.embedded.size) {
-      setStatus(`${state.embedded.size} document(s) dans ce classeur. Cliquez sur une cellule extraite pour voir sa source.`, "ok");
-      if (opt.followSource) showSource(true);
+      // À l'ouverture : la source de la cellule active si elle en a une, sinon le dernier document du classeur
+      const shown = opt.followSource ? await showSource(true) : false;
+      if (!shown) {
+        const lastId = [...state.embedded.keys()].pop();
+        try { await showDoc(lastId, 1); } catch (e) { console.error(e); }
+        setStatus(`${state.embedded.size} document(s) dans ce classeur (liste en haut). Cliquez sur une cellule extraite pour voir sa source.`, "ok");
+      }
     }
   }
 
