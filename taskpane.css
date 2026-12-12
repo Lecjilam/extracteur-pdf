@@ -57,3 +57,8 @@ html, body { margin: 0; height: 100%; font-family: "Segoe UI", system-ui, sans-s
 .preview td { border: 1px solid #e3e3e3; padding: 2px 4px; white-space: nowrap; }
 .preview td.num { text-align: right; color: #0b4f8a; }
 .preview .sum { padding: 3px 6px; background: var(--fond); color: var(--gris); }
+
+.optgroup { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--bord); font-weight: 600; color: var(--texte); }
+.options .hint { font-size: 12px; color: var(--gris); }
+.btn.danger { background: #b00020; border-color: #b00020; color: #fff; }
+.preview .sum { position: sticky; top: 0; }

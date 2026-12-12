@@ -60,6 +60,11 @@
       <label class="chk"><input type="checkbox" id="optHighlight" checked> Surligner les cellules remplies</label>
       <label class="chk"><input type="checkbox" id="optMoveDown" checked> Descendre d'une ligne après une valeur</label>
       <label class="chk"><input type="checkbox" id="optLog" checked> Tenir le journal « Sources_PDF »</label>
+      <div class="optgroup">Traçabilité</div>
+      <label class="chk"><input type="checkbox" id="optEmbed" checked> Copier les documents utilisés dans le classeur</label>
+      <label class="chk"><input type="checkbox" id="optFollow" checked> Afficher la source quand je clique sur une cellule</label>
+      <div id="embedInfo" class="hint">Aucun document copié dans ce classeur.</div>
+      <button id="removeDocs" class="btn" disabled title="Supprime les copies des documents (le journal et les chiffres restent)">Retirer les documents du classeur</button>
     </div>
 
     <!-- Visionneuse -->
@@ -86,8 +91,8 @@
     <div id="preview" class="preview" hidden></div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js" integrity="sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F" crossorigin="anonymous"></script>
   <script src="taskpane.js"></script>
 </body>
 </html>
